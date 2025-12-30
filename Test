@@ -1,0 +1,72 @@
+import streamlit as st
+import pandas as pd
+
+# --- ABB 專業用語解釋 ---
+glossary = {
+    "IP Rating !": "Ingress Protection (e.g. IP65). Defines how well the enclosure is sealed against dust and water.",
+    "Space Capacity !": "Future expansion margin. Adds extra current capacity to the main busbar.",
+    "Icw !": "Rated short-time withstand current (kA). The ability of busbars to survive a short-circuit for 1s.",
+    "Ambient Temp !": "The air temperature surrounding the assembly. High temp reduces busbar capacity.",
+}
+
+# --- 數據庫 ---
+ABB_BREAKERS = [
+    {"model": "S200 MCB 16A", "max": 16},
+    {"model": "Tmax XT1 100A", "max": 100},
+    {"model": "Tmax XT4 250A", "max": 250},
+    {"model": "Emax E1.2 800A", "max": 800},
+    {"model": "Emax E2.2 1600A", "max": 1600}
+]
+
+ABB_BUSBARS = [
+    {"size": "20x5 mm", "capacity": 400},
+    {"size": "30x10 mm", "capacity": 800},
+    {"size": "50x10 mm", "capacity": 1200},
+    {"size": "2x(50x10) mm", "capacity": 2000}
+]
+
+# --- 網頁介面 ---
+st.set_page_config(page_title="ABB RFQ Tool", layout="wide")
+st.title("ABB ArTu System RFQ Generator (Beta)")
+
+# 側邊欄設定
+with st.sidebar:
+    st.header("⚙️ Global Settings")
+    temp = st.slider("Ambient Temp [°C] !", help=glossary["Ambient Temp !"], value=35)
+    ip = st.selectbox("IP Rating !", ["IP31", "IP43", "IP65"], help=glossary["IP Rating !"])
+    space = st.selectbox("Space Capacity (%) !", [0, 10, 20, 30], help=glossary["Space Capacity !"])
+    icw = st.selectbox("Icw Requirement !", ["35kA", "50kA", "65kA"], help=glossary["Icw !"])
+
+# 負載輸入
+st.header("1. Add Feeders")
+if 'list' not in st.session_state: st.session_state.list = []
+
+with st.form("add_f"):
+    c1, c2, c3 = st.columns(3)
+    name = c1.text_input("Feeder Name")
+    val = c2.number_input("Value", min_value=0.0)
+    unit = c3.selectbox("Unit", ["A (Current)", "kW (Power)"])
+    if st.form_submit_button("Add to Schedule"):
+        current = val if "A" in unit else (val * 1000) / (1.732 * 400 * 0.85)
+        rec_b = next((b['model'] for b in ABB_BREAKERS if b['max'] >= current), "Contact ABB")
+        st.session_state.list.append({"Name": name, "Current[A]": round(current, 2), "Breaker": rec_b})
+
+# 顯示表格與生成 RFQ
+if st.session_state.list:
+    df = pd.DataFrame(st.session_state.list)
+    st.table(df)
+    
+    total_a = df["Current[A]"].sum() * (1 + space/100)
+    # 溫度修正邏輯
+    derating = 1.0 if temp <= 35 else 1 - ((temp-35)*0.01)
+    final_a = total_a / derating
+    
+    rec_bb = next((b['size'] for b in ABB_BUSBARS if b['capacity'] >= final_a), "Custom")
+    
+    st.header("2. System Summary")
+    st.metric("Design Current (Ref. 35°C)", f"{round(final_a, 2)} A")
+    st.success(f"Recommended Busbar: {rec_bb}")
+    
+    if st.button("📄 Generate RFQ Document"):
+        doc = f"RFQ - ABB ArTu System\nIP: {ip}\nIcw: {icw}\nBusbar: {rec_bb}\n\nSchedule:\n{df.to_string()}"
+        st.download_button("Download TXT", doc, "RFQ_ABB.txt")
